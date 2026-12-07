@@ -1,7 +1,11 @@
 # Qwen3.8-27B GGUF on vLLM
 
 Serve Unsloth's [Qwen3.8-27B UD-IQ4_XS](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/blob/4af51b3542f775b0a8e4b310bfb3f17e01c306c9/Qwen3.8-27B-UD-IQ4_XS.gguf) with vLLM's OpenAI-compatible API for text generation.
-This project installs a patched GGUF plugin and prepares the model files for the standard `vllm serve` command.
+
+vLLM v0.34.0 loads GGUF models through an external plugin.
+For compatibility with vLLM 0.34.0, the GGUF plugin needs to import the Qwen configuration classes from Transformers.
+For text-only serving, this project also maps `qwen3_5_text` to `Qwen3_5ForCausalLM`.
+This project applies those fixes and prepares the matching model config for the standard `vllm serve` command.
 
 > **Text generation only.** This setup omits the multimodal components of Qwen3.8-27B.
 > The server accepts text prompts and generates text.
