@@ -15,7 +15,7 @@ This project applies those fixes and prepares the matching model config for the 
 ## Environment
 
 - OS: Ubuntu Desktop 22.04 LTS
-- GPU: one NVIDIA GeForce RTX 4090 (24 GB VRAM)
+- GPU: NVIDIA GeForce RTX 4090 * 1
 - NVIDIA driver: 620.73.04
 - CUDA Toolkit: 13.0
 - Python: 3.12 (venv)
