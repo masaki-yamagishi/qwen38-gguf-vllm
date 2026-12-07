@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+venv="$root/.venv"
+python="$venv/bin/python"
+models="$root/models"
+assets="$models/qwen38-27b"
+text_config="$models/qwen38-gguf-text-config"
+gguf_dir="$models/qwen38-unsloth"
+gguf_name=Qwen3.8-27B-UD-IQ4_XS.gguf
+gguf_revision=4af51b3542f775b0a8e4b310bfb3f17e01c306c9
+assets_revision=3ea932cee0a432ae86e9c7826cbe8aef52323a28
+plugin_base=497542d
+plugin_pr=0fe89f6bc34e15b4f9a5e548edadfe55c904e916
+vllm_version=0.34.0
+
+usage() {
+    cat <<'HELP'
+Usage: scripts/qwen38 {setup|download|serve [vllm options...]}
+
+  setup     Install vLLM and build the patched GGUF plugin in .venv
+  download  Fetch the pinned GGUF, config and tokenizer, then generate the text config
+  serve     Run the text-only server at http://127.0.0.1:8000
+HELP
+}
+
+die() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+require_venv() {
+    [[ -x "$python" ]] || die "Create $venv with Python 3.12 first."
+}
+
+setup() {
+    require_venv
+    command -v "${CUDA_HOME:+$CUDA_HOME/bin/}nvcc" >/dev/null ||
+        die "CUDA Toolkit is required to build the GGUF plugin. Set CUDA_HOME or add nvcc to PATH."
+
+    local work="$root/.build"
+    mkdir -p -- "$work"
+    build_dir=$(mktemp -d "$work/gguf-plugin.XXXXXX")
+    trap 'rm -rf -- "$build_dir"' EXIT
+
+    git clone https://github.com/vllm-project/vllm-gguf-plugin.git "$build_dir"
+    git -C "$build_dir" checkout --detach "$plugin_base"
+    git -C "$build_dir" fetch origin "$plugin_pr"
+    git -C "$build_dir" cherry-pick --no-commit "$plugin_pr"
+
+    "$python" - "$build_dir/vllm_gguf_plugin/weights_adapter/qwen3_5.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+original = '"qwen3_5_text": "Qwen3_5ForConditionalGeneration",'
+replacement = '"qwen3_5_text": "Qwen3_5ForCausalLM",'
+if source.count(original) != 1:
+    raise SystemExit(f"Unexpected Qwen architecture mapping in {path}")
+path.write_text(source.replace(original, replacement, 1), encoding="utf-8")
+PY
+
+    "$python" -m pip install --extra-index-url https://download.pytorch.org/whl/cu129 \
+        "vllm==$vllm_version" "setuptools>=77.0.3,<81" wheel ninja
+    # Resolve the plugin dependencies against the installed vLLM / PyTorch.
+    VLLM_GGUF_PLUGIN_LOCAL_VERSION_SUFFIX="${plugin_base}.qwen38" \
+        "$python" -m pip install --no-build-isolation "$build_dir" "vllm==$vllm_version"
+    "$python" -m pip check
+    "$python" -m pip freeze --all --exclude vllm-gguf-plugin > "$work/python-packages.txt"
+    {
+        printf 'plugin_base=%s\n' "$(git -C "$build_dir" rev-parse HEAD)"
+        printf 'plugin_pr=%s\n' "$plugin_pr"
+        "$python" -c 'import torch; from importlib.metadata import version; print("plugin_version=" + version("vllm-gguf-plugin")); print(f"torch_cuda={torch.version.cuda}")'
+    } > "$work/build-info.txt"
+}
+
+download() {
+    require_venv
+    [[ -x "$venv/bin/hf" ]] || die "Run scripts/qwen38 setup first."
+
+    "$venv/bin/hf" download unsloth/Qwen3.8-27B \
+        config.json tokenizer.json tokenizer_config.json chat_template.jinja \
+        --revision "$assets_revision" --local-dir "$assets"
+
+    "$python" - "$assets/config.json" "$text_config/config.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+from tempfile import NamedTemporaryFile
+
+source, output = map(Path, sys.argv[1:])
+config = json.loads(source.read_text(encoding="utf-8")).get("text_config")
+if not isinstance(config, dict) or config.get("model_type") != "qwen3_5_text":
+    raise SystemExit(f"Expected qwen3_5_text in {source}")
+config["architectures"] = ["Qwen3_5ForCausalLM"]
+output.parent.mkdir(parents=True, exist_ok=True)
+with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False) as file:
+    json.dump(config, file, indent=2, ensure_ascii=False)
+    file.write("\n")
+Path(file.name).replace(output)
+PY
+
+    "$venv/bin/hf" download unsloth/Qwen3.8-27B-GGUF "$gguf_name" \
+        --revision "$gguf_revision" --local-dir "$gguf_dir"
+}
+
+serve() {
+    require_venv
+    [[ -x "$venv/bin/vllm" ]] || die "Run scripts/qwen38 setup first."
+    for file in "$gguf_dir/$gguf_name" "$text_config/config.json" \
+        "$assets/tokenizer.json" "$assets/tokenizer_config.json" "$assets/chat_template.jinja"; do
+        [[ -s "$file" ]] || die "Missing $file. Run scripts/qwen38 download first."
+    done
+
+    exec "$venv/bin/vllm" serve "$gguf_dir/$gguf_name" \
+        --quantization gguf \
+        --tokenizer "$assets" \
+        --chat-template "$assets/chat_template.jinja" \
+        --hf-config-path "$text_config" \
+        --served-model-name qwen38-unsloth \
+        --dtype bfloat16 \
+        --host 127.0.0.1 \
+        --port 8000 \
+        --language-model-only \
+        --max-model-len 4096 \
+        --max-num-seqs 1 \
+        --gpu-memory-utilization 0.80 \
+        --enforce-eager \
+        --generation-config vllm \
+        "$@"
+}
+
+case "${1:-}" in
+    setup) [[ $# == 1 ]] || die "Usage: scripts/qwen38 setup"; setup ;;
+    download) [[ $# == 1 ]] || die "Usage: scripts/qwen38 download"; download ;;
+    serve) shift; serve "$@" ;;
+    -h|--help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

@@ -1,0 +1,24 @@
+# Virtual environments and generated files
+/.venv/
+/.build/
+/models/
+/.cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.log
+
+# Model weights
+*.gguf
+*.safetensors
+
+# Local tools and credentials
+/.agents/
+/.codex/
+.aws/
+.ssh/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
