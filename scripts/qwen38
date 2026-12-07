@@ -21,7 +21,7 @@ Usage: scripts/qwen38 {setup|download|serve [vllm options...]}
 
   setup     Install vLLM and build the patched GGUF plugin in .venv
   download  Fetch the pinned GGUF, config and tokenizer, then generate the text config
-  serve     Run the text-only server at http://127.0.0.1:8000
+  serve     Run the text-only CUDA Graph server at http://127.0.0.1:8000
 HELP
 }
 
@@ -62,8 +62,18 @@ if source.count(original) != 1:
 path.write_text(source.replace(original, replacement, 1), encoding="utf-8")
 PY
 
-    "$python" -m pip install --extra-index-url https://download.pytorch.org/whl/cu129 \
-        "vllm==$vllm_version" "setuptools>=77.0.3,<81" wheel ninja
+    "$python" -m pip install --extra-index-url https://download.pytorch.org/whl/cu130 \
+        "vllm==$vllm_version" "torch==2.14.0+cu130" \
+        "torchaudio==2.11.0+cu130" "torchvision==0.29.0+cu130" \
+        "setuptools>=77.0.3,<81" wheel ninja
+    "$python" - <<'PY'
+import torch
+import torchaudio
+import torchvision
+
+if torch.version.cuda != "13.0" or torchvision.version.cuda != 13000:
+    raise SystemExit("Expected CUDA 13.0 builds of PyTorch and TorchVision in .venv.")
+PY
     # Resolve the plugin dependencies against the installed vLLM / PyTorch.
     VLLM_GGUF_PLUGIN_LOCAL_VERSION_SUFFIX="${plugin_base}.qwen38" \
         "$python" -m pip install --no-build-isolation "$build_dir" "vllm==$vllm_version"
@@ -127,7 +137,7 @@ serve() {
         --max-model-len 4096 \
         --max-num-seqs 1 \
         --gpu-memory-utilization 0.80 \
-        --enforce-eager \
+        --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE"}' \
         --generation-config vllm \
         "$@"
 }
