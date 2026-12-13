@@ -13,7 +13,7 @@ gguf_revision=4af51b3542f775b0a8e4b310bfb3f17e01c306c9
 assets_revision=3ea932cee0a432ae86e9c7826cbe8aef52323a28
 plugin_base=497542d
 plugin_pr=0fe89f6bc34e15b4f9a5e548edadfe55c904e916
-vllm_version=0.34.0
+vllm_version=0.35.0
 
 usage() {
     cat <<'HELP'
@@ -31,7 +31,7 @@ die() {
 }
 
 require_venv() {
-    [[ -x "$python" ]] || die "Create $venv with Python 3.12 first."
+    [[ -x "$python" ]] || die "Create $venv with Python 3.14 first."
 }
 
 setup() {
@@ -64,19 +64,19 @@ PY
 
     "$python" -m pip install --extra-index-url https://download.pytorch.org/whl/cu130 \
         "vllm==$vllm_version" "torch==2.14.0+cu130" \
-        "torchaudio==2.11.0+cu130" "torchvision==0.29.0+cu130" \
+        "torchaudio==2.11.1" "torchvision==0.29.2" \
         "setuptools>=77.0.3,<81" wheel ninja
     "$python" - <<'PY'
 import torch
 import torchaudio
 import torchvision
 
-if torch.version.cuda != "13.0" or torchvision.version.cuda != 13000:
-    raise SystemExit("Expected CUDA 13.0 builds of PyTorch and TorchVision in .venv.")
+if torch.version.cuda != "13.0":
+    raise SystemExit("Expected the CUDA 13.0 build of PyTorch in .venv.")
 PY
     # Resolve the plugin dependencies against the installed vLLM / PyTorch.
     VLLM_GGUF_PLUGIN_LOCAL_VERSION_SUFFIX="${plugin_base}.qwen38" \
-        "$python" -m pip install --no-build-isolation "$build_dir" "vllm==$vllm_version"
+        "$python" -m pip install --no-build-isolation "$build_dir" "vllm==$vllm_version" "torch==2.14.0+cu130"
     "$python" -m pip check
     "$python" -m pip freeze --all --exclude vllm-gguf-plugin > "$work/python-packages.txt"
     {
